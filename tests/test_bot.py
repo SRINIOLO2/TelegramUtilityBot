@@ -2,7 +2,9 @@ import asyncio
 import unittest
 from unittest.mock import AsyncMock, MagicMock
 from telegram import CallbackQuery, Message, Update, User
-from handlers.video import VideoHandler, SOCIAL_LINK_PATTERN, AUTO_LINK_PATTERN
+from telegram.error import NetworkError
+from handlers.video import VideoHandler, SOCIAL_LINK_PATTERN, AUTO_LINK_PATTERN, send_with_retry
+from main import parse_allowed_user_ids
 from services.downloader import DownloaderService
 
 
@@ -100,6 +102,79 @@ class TestBotHandlers(unittest.TestCase):
             call_kwargs["reply_markup"].inline_keyboard[0][1].text,
             "2 / 2",
         )
+
+    def test_send_with_retry_recovers_from_transient_network_errors(self):
+        attempts = {"count": 0}
+
+        async def flaky_call():
+            attempts["count"] += 1
+            if attempts["count"] < 3:
+                raise NetworkError("httpx.ConnectError: transient reset")
+            return "ok"
+
+        result = asyncio.run(send_with_retry(flaky_call, max_attempts=3, delays=(0.0, 0.0)))
+        self.assertEqual(result, "ok")
+        self.assertEqual(attempts["count"], 3)
+
+    def test_send_with_retry_raises_after_max_attempts(self):
+        async def always_fail():
+            raise NetworkError("httpx.ConnectError: persistent failure")
+
+        with self.assertRaises(NetworkError):
+            asyncio.run(send_with_retry(always_fail, max_attempts=2, delays=(0.0,)))
+
+    def test_parse_allowed_user_ids(self):
+        self.assertIsNone(parse_allowed_user_ids(None))
+        self.assertIsNone(parse_allowed_user_ids("   "))
+        self.assertEqual(parse_allowed_user_ids("111, 222 ,invalid"), {111, 222})
+
+    def test_allowlist_blocks_unauthorized_message_and_callback(self):
+        restricted = VideoHandler(self.downloader, allowed_user_ids={111, 222})
+
+        # Unauthorized message should not trigger reply_text
+        msg = MagicMock(spec=Message)
+        msg.text = "https://www.instagram.com/reel/C321_abCD-X/"
+        msg.caption = None
+        msg.entities = None
+        msg.caption_entities = None
+        msg.reply_to_message = None
+        msg.reply_text = AsyncMock()
+
+        unauth_user = MagicMock(spec=User)
+        unauth_user.id = 999
+        update = MagicMock(spec=Update)
+        update.effective_message = msg
+        update.effective_user = unauth_user
+        context = MagicMock()
+        context.bot.username = "metahaterbot"
+
+        asyncio.run(restricted.handle_message(update, context))
+        msg.reply_text.assert_not_awaited()
+
+        # Unauthorized callback should not call query.answer
+        query = AsyncMock(spec=CallbackQuery)
+        query.data = "noop"
+        query.from_user = unauth_user
+        cb_update = MagicMock(spec=Update)
+        cb_update.callback_query = query
+
+        asyncio.run(restricted.button_callback(cb_update, context))
+        query.answer.assert_not_awaited()
+
+        # Authorized user succeeds
+        auth_user = MagicMock(spec=User)
+        auth_user.id = 111
+        update.effective_user = auth_user
+        reply_stub = MagicMock()
+        reply_stub.chat_id = 111
+        reply_stub.message_id = 42
+        msg.reply_text = AsyncMock(return_value=reply_stub)
+
+        async def _run_auth():
+            await restricted.handle_message(update, context)
+
+        asyncio.run(_run_auth())
+        msg.reply_text.assert_awaited_once()
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@ import html
 import logging
 import os
 import re
-from typing import List, Optional, Tuple
+from typing import Any, Awaitable, Callable, List, Optional, Set, Tuple
 from telegram import (
     CallbackQuery,
     InlineKeyboardButton,
@@ -16,6 +16,7 @@ from telegram import (
     Message,
     Update,
 )
+from telegram.error import NetworkError, TimedOut
 from telegram.ext import ContextTypes
 from services.cache import MediaCache
 from services.downloader import DownloaderService
@@ -30,11 +31,47 @@ from services.url_patterns import (
 logger = logging.getLogger(__name__)
 
 EPHEMERAL_TIMEOUT_SECONDS = 45
+DEFAULT_RETRY_DELAYS = (0.5, 1.5)
+
+
+async def send_with_retry(
+    coro_factory: Callable[[], Awaitable[Any]],
+    *,
+    max_attempts: int = 3,
+    delays: Tuple[float, ...] = DEFAULT_RETRY_DELAYS,
+    op_name: str = "telegram_api",
+) -> Any:
+    """
+    Retries transient Telegram NetworkError / TimedOut failures with short backoff
+    so single upstream TCP resets do not silently drop replies or uploads.
+    """
+    last_err: Optional[Exception] = None
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return await coro_factory()
+        except (NetworkError, TimedOut) as err:
+            last_err = err
+            if attempt >= max_attempts:
+                logger.warning(f"{op_name} failed after {attempt} attempt(s): {err}")
+                raise
+            delay = delays[min(attempt - 1, len(delays) - 1)] if delays else 0.0
+            logger.warning(
+                f"{op_name} transient error (attempt {attempt}/{max_attempts}): {err}; retrying in {delay}s"
+            )
+            if delay > 0:
+                await asyncio.sleep(delay)
+    if last_err is not None:
+        raise last_err
 
 
 class VideoHandler:
-    def __init__(self, downloader_service: DownloaderService):
+    def __init__(
+        self,
+        downloader_service: DownloaderService,
+        allowed_user_ids: Optional[Set[int]] = None,
+    ):
         self.downloader = downloader_service
+        self.allowed_user_ids = allowed_user_ids
         self.cache = MediaCache(max_entries=500)
         # Alias for backward compatibility with existing tests/callers
         self.url_cache = self.cache
@@ -44,6 +81,11 @@ class VideoHandler:
         # Concurrency protections (lazily initialized on the active event loop)
         self._global_semaphore: Optional[asyncio.Semaphore] = None
         self.user_locks = {}
+
+    def is_user_allowed(self, user_id: Optional[int]) -> bool:
+        if self.allowed_user_ids is None:
+            return True
+        return user_id is not None and user_id in self.allowed_user_ids
 
     @property
     def global_semaphore(self) -> asyncio.Semaphore:
@@ -151,7 +193,10 @@ class VideoHandler:
             return
 
         query = update.inline_query.query.strip()
-        user_id = update.inline_query.from_user.id
+        user_id = update.inline_query.from_user.id if update.inline_query.from_user else None
+        if not self.is_user_allowed(user_id):
+            logger.debug(f"Ignored inline query from unauthorized user {user_id}")
+            return
         results = []
 
         # Case 1: User pasted a supported link in the inline query
@@ -207,7 +252,10 @@ class VideoHandler:
                     )
                 )
 
-        await update.inline_query.answer(results, cache_time=0, is_personal=True)
+        await send_with_retry(
+            lambda: update.inline_query.answer(results, cache_time=0, is_personal=True),
+            op_name="inline_query.answer",
+        )
 
     async def handle_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """
@@ -217,6 +265,11 @@ class VideoHandler:
         """
         msg = update.effective_message
         if not msg:
+            return
+
+        user_id = update.effective_user.id if update.effective_user else None
+        if not self.is_user_allowed(user_id):
+            logger.debug(f"Ignored message from unauthorized user {user_id}")
             return
 
         text = (msg.text or msg.caption or "").strip()
@@ -244,9 +297,12 @@ class VideoHandler:
 
         if not url:
             if text.lower().startswith(("/dl", "/download")):
-                await msg.reply_text(
-                    "⚠️ No supported link found. Reply `/dl` to a message containing an Instagram, TikTok, Facebook, or YouTube link, or send `/dl <link>`.",
-                    parse_mode="Markdown",
+                await send_with_retry(
+                    lambda: msg.reply_text(
+                        "⚠️ No supported link found. Reply `/dl` to a message containing an Instagram, TikTok, Facebook, or YouTube link, or send `/dl <link>`.",
+                        parse_mode="Markdown",
+                    ),
+                    op_name="handle_message.no_link_reply",
                 )
             return
 
@@ -273,10 +329,13 @@ class VideoHandler:
             else f"🎬 *{platform} link detected!* _(Auto-hides in {EPHEMERAL_TIMEOUT_SECONDS}s)_"
         )
 
-        reply_msg = await target_msg.reply_text(
-            prompt_text,
-            reply_markup=reply_markup,
-            parse_mode="Markdown",
+        reply_msg = await send_with_retry(
+            lambda: target_msg.reply_text(
+                prompt_text,
+                reply_markup=reply_markup,
+                parse_mode="Markdown",
+            ),
+            op_name="handle_message.reply_text",
         )
 
         prompt_key = f"{reply_msg.chat_id}_{reply_msg.message_id}"
@@ -317,17 +376,26 @@ class VideoHandler:
             )
 
         try:
-            await query.answer(f"Slide {idx + 1} of {total}")
+            await send_with_retry(
+                lambda: query.answer(f"Slide {idx + 1} of {total}"),
+                op_name="carousel.query.answer",
+            )
             if query.inline_message_id:
-                await context.bot.edit_message_media(
-                    inline_message_id=query.inline_message_id,
-                    media=media_obj,
-                    reply_markup=pager_kb,
+                await send_with_retry(
+                    lambda: context.bot.edit_message_media(
+                        inline_message_id=query.inline_message_id,
+                        media=media_obj,
+                        reply_markup=pager_kb,
+                    ),
+                    op_name="carousel.edit_inline_media",
                 )
             elif query.message:
-                await query.edit_message_media(
-                    media=media_obj,
-                    reply_markup=pager_kb,
+                await send_with_retry(
+                    lambda: query.edit_message_media(
+                        media=media_obj,
+                        reply_markup=pager_kb,
+                    ),
+                    op_name="carousel.edit_message_media",
                 )
         except Exception as e:
             logger.debug(f"Carousel page update skipped: {e}")
@@ -348,17 +416,23 @@ class VideoHandler:
             if len(cached_slides) == 1:
                 m_type, file_id = cached_slides[0]
                 if m_type == "video":
-                    await target_msg.reply_video(
-                        video=file_id,
-                        caption=formatted_caption,
-                        parse_mode="HTML" if formatted_caption else None,
-                        supports_streaming=True,
+                    await send_with_retry(
+                        lambda: target_msg.reply_video(
+                            video=file_id,
+                            caption=formatted_caption,
+                            parse_mode="HTML" if formatted_caption else None,
+                            supports_streaming=True,
+                        ),
+                        op_name="cache.reply_video",
                     )
                 else:
-                    await target_msg.reply_photo(
-                        photo=file_id,
-                        caption=formatted_caption,
-                        parse_mode="HTML" if formatted_caption else None,
+                    await send_with_retry(
+                        lambda: target_msg.reply_photo(
+                            photo=file_id,
+                            caption=formatted_caption,
+                            parse_mode="HTML" if formatted_caption else None,
+                        ),
+                        op_name="cache.reply_photo",
                     )
             else:
                 media_group = []
@@ -371,7 +445,10 @@ class VideoHandler:
                         )
                     else:
                         media_group.append(InputMediaPhoto(media=file_id, caption=cap, parse_mode=pm))
-                await target_msg.reply_media_group(media=media_group)
+                await send_with_retry(
+                    lambda: target_msg.reply_media_group(media=media_group),
+                    op_name="cache.reply_media_group",
+                )
 
             try:
                 await query.message.delete()
@@ -398,10 +475,13 @@ class VideoHandler:
                     caption=formatted_caption,
                     parse_mode="HTML" if formatted_caption else None,
                 )
-            await context.bot.edit_message_media(
-                inline_message_id=query.inline_message_id,
-                media=media_obj,
-                reply_markup=pager_kb,
+            await send_with_retry(
+                lambda: context.bot.edit_message_media(
+                    inline_message_id=query.inline_message_id,
+                    media=media_obj,
+                    reply_markup=pager_kb,
+                ),
+                op_name="cache.edit_message_media",
             )
 
     async def button_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -410,6 +490,11 @@ class VideoHandler:
         """
         query = update.callback_query
         if not query:
+            return
+
+        cb_user_id = query.from_user.id if query.from_user else None
+        if not self.is_user_allowed(cb_user_id):
+            logger.debug(f"Ignored button callback from unauthorized user {cb_user_id}")
             return
 
         data = query.data or ""
@@ -548,49 +633,60 @@ class VideoHandler:
                             m_type, f_path = final_items[0]
                             with open(f_path, "rb") as media_file:
                                 if m_type == "video":
-                                    sent = await target_msg.reply_video(
-                                        video=media_file,
-                                        caption=formatted_caption,
-                                        parse_mode="HTML" if formatted_caption else None,
-                                        supports_streaming=True,
-                                        write_timeout=120,
-                                    )
+                                    def _send_vid():
+                                        media_file.seek(0)
+                                        return target_msg.reply_video(
+                                            video=media_file,
+                                            caption=formatted_caption,
+                                            parse_mode="HTML" if formatted_caption else None,
+                                            supports_streaming=True,
+                                            write_timeout=120,
+                                        )
+
+                                    sent = await send_with_retry(_send_vid, op_name="upload.reply_video")
                                     if sent and getattr(sent, "video", None):
                                         uploaded_slides.append(("video", sent.video.file_id))
                                 else:
-                                    sent = await target_msg.reply_photo(
-                                        photo=media_file,
-                                        caption=formatted_caption,
-                                        parse_mode="HTML" if formatted_caption else None,
-                                        write_timeout=120,
-                                    )
+                                    def _send_img():
+                                        media_file.seek(0)
+                                        return target_msg.reply_photo(
+                                            photo=media_file,
+                                            caption=formatted_caption,
+                                            parse_mode="HTML" if formatted_caption else None,
+                                            write_timeout=120,
+                                        )
+
+                                    sent = await send_with_retry(_send_img, op_name="upload.reply_photo")
                                     if sent and getattr(sent, "photo", None):
                                         uploaded_slides.append(("photo", sent.photo[-1].file_id))
                         else:
-                            media_group = []
                             open_files = []
                             try:
-                                for idx, (m_type, f_path) in enumerate(final_items[:10]):
-                                    f_obj = open(f_path, "rb")
-                                    open_files.append(f_obj)
-                                    cap = formatted_caption if idx == 0 else None
-                                    pm = "HTML" if cap else None
-                                    if m_type == "video":
-                                        media_group.append(
-                                            InputMediaVideo(
-                                                media=f_obj,
-                                                caption=cap,
-                                                parse_mode=pm,
-                                                supports_streaming=True,
+                                for _, f_path in final_items[:10]:
+                                    open_files.append(open(f_path, "rb"))
+
+                                def _send_group():
+                                    media_group = []
+                                    for idx, ((m_type, _), f_obj) in enumerate(zip(final_items[:10], open_files)):
+                                        f_obj.seek(0)
+                                        cap = formatted_caption if idx == 0 else None
+                                        pm = "HTML" if cap else None
+                                        if m_type == "video":
+                                            media_group.append(
+                                                InputMediaVideo(
+                                                    media=f_obj,
+                                                    caption=cap,
+                                                    parse_mode=pm,
+                                                    supports_streaming=True,
+                                                )
                                             )
-                                        )
-                                    else:
-                                        media_group.append(
-                                            InputMediaPhoto(media=f_obj, caption=cap, parse_mode=pm)
-                                        )
-                                sent_msgs = await target_msg.reply_media_group(
-                                    media=media_group, write_timeout=120
-                                )
+                                        else:
+                                            media_group.append(
+                                                InputMediaPhoto(media=f_obj, caption=cap, parse_mode=pm)
+                                            )
+                                    return target_msg.reply_media_group(media=media_group, write_timeout=120)
+
+                                sent_msgs = await send_with_retry(_send_group, op_name="upload.reply_media_group")
                                 if sent_msgs:
                                     for s_msg in sent_msgs:
                                         if getattr(s_msg, "video", None):
@@ -616,21 +712,29 @@ class VideoHandler:
                                 await update_status(f"📤 Preparing slide {idx + 1} of {min(len(final_items), 10)}...")
                             with open(f_path, "rb") as media_file:
                                 if m_type == "video":
-                                    staged_msg = await context.bot.send_video(
-                                        chat_id=user_id,
-                                        video=media_file,
-                                        supports_streaming=True,
-                                        disable_notification=True,
-                                        write_timeout=120,
-                                    )
+                                    def _stage_vid():
+                                        media_file.seek(0)
+                                        return context.bot.send_video(
+                                            chat_id=user_id,
+                                            video=media_file,
+                                            supports_streaming=True,
+                                            disable_notification=True,
+                                            write_timeout=120,
+                                        )
+
+                                    staged_msg = await send_with_retry(_stage_vid, op_name="inline.stage_video")
                                     uploaded_slides.append(("video", staged_msg.video.file_id))
                                 else:
-                                    staged_msg = await context.bot.send_photo(
-                                        chat_id=user_id,
-                                        photo=media_file,
-                                        disable_notification=True,
-                                        write_timeout=120,
-                                    )
+                                    def _stage_img():
+                                        media_file.seek(0)
+                                        return context.bot.send_photo(
+                                            chat_id=user_id,
+                                            photo=media_file,
+                                            disable_notification=True,
+                                            write_timeout=120,
+                                        )
+
+                                    staged_msg = await send_with_retry(_stage_img, op_name="inline.stage_photo")
                                     uploaded_slides.append(("photo", staged_msg.photo[-1].file_id))
 
                             try:
@@ -659,10 +763,13 @@ class VideoHandler:
                                     caption=formatted_caption,
                                     parse_mode="HTML" if formatted_caption else None,
                                 )
-                            await context.bot.edit_message_media(
-                                inline_message_id=query.inline_message_id,
-                                media=first_media,
-                                reply_markup=pager_kb,
+                            await send_with_retry(
+                                lambda: context.bot.edit_message_media(
+                                    inline_message_id=query.inline_message_id,
+                                    media=first_media,
+                                    reply_markup=pager_kb,
+                                ),
+                                op_name="inline.edit_message_media",
                             )
 
                 except Exception as e:

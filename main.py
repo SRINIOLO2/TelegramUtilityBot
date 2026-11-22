@@ -1,6 +1,8 @@
 import os
 import shutil
 import logging
+from typing import Optional, Set
+import httpx
 from telegram import Update
 from telegram.ext import (
     ApplicationBuilder,
@@ -16,7 +18,7 @@ from dotenv import load_dotenv
 
 # Import handlers and services
 from services.downloader import DownloaderService
-from handlers.video import VideoHandler
+from handlers.video import VideoHandler, send_with_retry
 
 # Setup logging and silence noisy httpx/httpcore polling logs
 logging.basicConfig(
@@ -49,28 +51,53 @@ def cleanup_temp_dir(temp_dir: str = "temp") -> None:
             logger.debug(f"Could not remove stale temp item {full_path}: {e}")
 
 
+def parse_allowed_user_ids(raw: Optional[str]) -> Optional[Set[int]]:
+    """
+    Parses comma-separated Telegram user IDs from ALLOWED_USER_IDS.
+    Returns None when unset/empty (no allowlist restriction).
+    """
+    if not raw or not raw.strip():
+        return None
+    allowed: Set[int] = set()
+    for part in raw.split(","):
+        cleaned = part.strip()
+        if cleaned.isdigit():
+            allowed.add(int(cleaned))
+        elif cleaned:
+            logger.warning(f"Ignoring invalid entry in ALLOWED_USER_IDS: {cleaned!r}")
+    return allowed or None
+
+
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """
     Command /start & /help: Welcomes the user and explains supported platforms & features.
     """
     if not update.message:
         return
-    await update.message.reply_text(
-        "👋 *Welcome to MetaHaterBot v2.1!*\n\n"
-        "📹 *Supported Platforms & Media*:\n"
-        "• *Instagram* (Reels, Video Posts, Full-Scale Uncropped Images & Multi-Slide Carousels)\n"
-        "• *Facebook* (Reels, Watch Videos & Mobile Share Links)\n"
-        "• *TikTok* (Videos & Photo Posts)\n"
-        "• *YouTube* (Videos & Shorts — manual trigger)\n\n"
-        "⚡ *How to use*:\n"
-        "• *Bot DM / Groups*: Send any Instagram, Facebook, or TikTok link and tap *📥 Download* (prompt auto-hides after 45s if untouched).\n"
-        "• *YouTube / Manual Download*: Reply `/dl` (or `@metahaterbot`) to any link, or send `/dl <link>`.\n"
-        "• *1-on-1 Private Chats*: Type `@metahaterbot <link>` (or just `@metahaterbot ` to pick a recent link) and tap *📥 Load Media*. Multi-slide carousels include `[ ◀️ Prev | 1/N | Next ▶️ ]` buttons right inside your chat!\n"
-        "• *Expandable Captions*: Original post captions are attached in a clean expandable quote block.\n\n"
-        "Commands:\n"
-        "• `/start` or `/help` - Show this help message\n"
-        "• `/dl <link>` - Manually trigger download for any Instagram, Facebook, TikTok, or YouTube link",
-        parse_mode="Markdown",
+    allowed_ids = context.application.bot_data.get("allowed_user_ids")
+    user_id = update.effective_user.id if update.effective_user else None
+    if allowed_ids is not None and user_id not in allowed_ids:
+        logger.debug(f"Ignored /start from unauthorized user {user_id}")
+        return
+    await send_with_retry(
+        lambda: update.message.reply_text(
+            "👋 *Welcome to MetaHaterBot v2.1!*\n\n"
+            "📹 *Supported Platforms & Media*:\n"
+            "• *Instagram* (Reels, Video Posts, Full-Scale Uncropped Images & Multi-Slide Carousels)\n"
+            "• *Facebook* (Reels, Watch Videos & Mobile Share Links)\n"
+            "• *TikTok* (Videos & Photo Posts)\n"
+            "• *YouTube* (Videos & Shorts — manual trigger)\n\n"
+            "⚡ *How to use*:\n"
+            "• *Bot DM / Groups*: Send any Instagram, Facebook, or TikTok link and tap *📥 Download* (prompt auto-hides after 45s if untouched).\n"
+            "• *YouTube / Manual Download*: Reply `/dl` (or `@metahaterbot`) to any link, or send `/dl <link>`.\n"
+            "• *1-on-1 Private Chats*: Type `@metahaterbot <link>` (or just `@metahaterbot ` to pick a recent link) and tap *📥 Load Media*. Multi-slide carousels include `[ ◀️ Prev | 1/N | Next ▶️ ]` buttons right inside your chat!\n"
+            "• *Expandable Captions*: Original post captions are attached in a clean expandable quote block.\n\n"
+            "Commands:\n"
+            "• `/start` or `/help` - Show this help message\n"
+            "• `/dl <link>` - Manually trigger download for any Instagram, Facebook, TikTok, or YouTube link",
+            parse_mode="Markdown",
+        ),
+        op_name="start_cmd.reply_text",
     )
 
 
@@ -88,20 +115,25 @@ def main():
         logger.critical("TELEGRAM_BOT_TOKEN is missing from .env. Please set it. Exiting.")
         return
 
+    allowed_user_ids = parse_allowed_user_ids(os.getenv("ALLOWED_USER_IDS"))
+    if allowed_user_ids is not None:
+        logger.info(f"Access restricted to {len(allowed_user_ids)} allowed Telegram user ID(s).")
+
     # Purge any leftover files in temp/ on startup
     cleanup_temp_dir("temp")
 
     # Initialize Services & Handlers
     downloader_service = DownloaderService("temp")
-    video_handler = VideoHandler(downloader_service)
+    video_handler = VideoHandler(downloader_service, allowed_user_ids=allowed_user_ids)
 
-    # Configure resilient HTTPX requests to prevent stale keep-alive ConnectErrors
+    # Configure resilient HTTPX requests with transport-level retries for transient TCP resets
     api_request = HTTPXRequest(
         connection_pool_size=8,
         connect_timeout=15.0,
         read_timeout=30.0,
         write_timeout=120.0,
         pool_timeout=15.0,
+        httpx_kwargs={"transport": httpx.AsyncHTTPTransport(retries=3)},
     )
     polling_request = HTTPXRequest(
         connection_pool_size=4,
@@ -109,6 +141,7 @@ def main():
         read_timeout=30.0,
         write_timeout=30.0,
         pool_timeout=15.0,
+        httpx_kwargs={"transport": httpx.AsyncHTTPTransport(retries=3)},
     )
 
     # Initialize Bot Application
@@ -119,6 +152,7 @@ def main():
         .get_updates_request(polling_request)
         .build()
     )
+    app.bot_data["allowed_user_ids"] = allowed_user_ids
 
     # Register Commands
     app.add_handler(CommandHandler(["start", "help"], start_cmd))
