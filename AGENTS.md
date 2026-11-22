@@ -34,6 +34,10 @@ MetaHaterBot is a Python 3.11+ Telegram utility bot (`python-telegram-bot` v21+,
 5. **Security & PII**:
    - Never commit `.env`, `cookies.txt`, bot tokens, user IDs, chat IDs, or downloaded media files.
    - Always validate URLs with `is_safe_social_url(url)` before making network requests or invoking `yt-dlp` / `gallery-dl`.
+   - Note: `handlers/video.py` does not currently enforce a user-ID allowlist; add one if restricting `@metahaterbot` to specific Telegram accounts.
+6. **Networking & DNS**:
+   - Never hardcode `dns:` (`8.8.8.8` / `1.1.1.1`) in `compose.yaml`; inherit host DNS (`127.0.0.11` -> AdGuard Home).
+   - Keep `net.ipv6.conf.all.disable_ipv6=1` and `net.ipv6.conf.default.disable_ipv6=1` under `sysctls` in `compose.yaml` until SputnikX's upstream IPv6 RA / `wgc1` routing is verified stable.
 
 ---
 

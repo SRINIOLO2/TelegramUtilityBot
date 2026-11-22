@@ -60,11 +60,36 @@ Invoke `@metahaterbot` via **Inline Mode** in any 1-on-1 private conversation:
 
 ---
 
-## 🧪 Running Tests
+## 🧪 Running Tests & CI
+
+Run unit tests locally:
 
 ```bash
 ./venv/bin/python -m unittest discover -s tests -v
 ```
+
+GitHub Actions CI (`.github/workflows/ci.yml`) automatically runs bytecode compilation, the `unittest` suite on Python 3.11, and `compose.yaml` validation (including checking against hardcoded `dns:` overrides) on every push and pull request to `main`.
+
+---
+
+## 🌐 Networking, DNS & IPv6 Status (SputnikX)
+
+### What Changed (2026-11-21)
+* **Removed hardcoded DNS (`8.8.8.8` / `1.1.1.1`):** `compose.yaml` no longer overrides `dns:`. The container now uses Docker's embedded resolver (`127.0.0.11`), following SputnikX's host DNS (`AdGuard Home` + router failover) and avoiding `0.3s` `httpx.ConnectError` drops when external port `53` is blocked/intercepted.
+* **Switched container to IPv4-only (`sysctls`):** Added `net.ipv6.conf.all.disable_ipv6=1` and `net.ipv6.conf.default.disable_ipv6=1` because SputnikX's upstream router IPv6 gateway is intermittently flapping (`RTM_DELROUTE` / `RTM_NEWROUTE`) and Docker ULA NAT66 (`fdd0::/48`) was causing recurring `httpx.ConnectError` failures.
+* **Token rotated & encrypted:** Revoked the previous token in `@BotFather` (`/revoke`) to eliminate external `409 Conflict: terminated by other getUpdates request` polling, and marked `TELEGRAM_BOT_TOKEN` as a secret in DockHand.
+
+### Future IPv6 Restoration Checklist
+Keep `metahaterbot` on IPv4-only until the host network meets all of these checks:
+1. Confirm the upstream router's IPv6 Router Advertisements and WireGuard client (`wgc1`) policy routing no longer drop/re-add the default IPv6 route (`RTM_DELROUTE` absent from SputnikX `tailscale` logs).
+2. Confirm AdGuard Home no longer logs IPv6 upstream `i/o timeout` errors (`[2620:fe::fe]:53`).
+3. Verify outbound IPv6 egress from SputnikX works consistently (`curl -6 https://api64.ipify.org`), then remove the two `net.ipv6.conf.*.disable_ipv6=1` `sysctls` lines from `compose.yaml` and redeploy.
+
+### Preventing Future DNS Outages
+1. **Never hardcode `dns:` in app `compose.yaml` files** — rely on Docker's embedded resolver (`127.0.0.11`) so host DNS changes propagate automatically.
+2. **Keep host port `53` as the stable entry point with failover** — map AdGuard Home (or a forwarder) to port `53` and configure the router as secondary DNS on the host.
+3. **Use a shared Docker bridge + service names** for inter-container dependencies rather than LAN IPs.
+4. **Keep AdGuard Home upstreams free of broken IPv6 endpoints** while host IPv6 is unstable.
 
 ---
 

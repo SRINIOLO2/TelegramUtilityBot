@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    name: Python Compile & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Bytecode compilation check
+        run: python -m compileall -q main.py handlers services tests
+
+      - name: Run unit test suite
+        run: python -m unittest discover -s tests -v
+
+  compose-validate:
+    name: Docker Compose Validation & DNS Policy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate compose.yaml
+        env:
+          TELEGRAM_BOT_TOKEN: ci-placeholder-token
+        run: docker compose -f compose.yaml config -q
+
+      - name: Ensure no hardcoded DNS overrides
+        run: |
+          if grep -Eq '^\s*dns:' compose.yaml; then
+            echo "ERROR: compose.yaml must not hardcode dns: overrides; inherit host/Docker DNS."
+            exit 1
+          fi

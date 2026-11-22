@@ -4,9 +4,11 @@ services:
     image: telegram-utility-bot:v4
     container_name: telegram-utility-bot
     restart: unless-stopped
-    dns:
-      - 8.8.8.8
-      - 1.1.1.1
+    # Inherit host/Docker DNS (e.g. local AdGuard Home) instead of hardcoding external resolvers,
+    # and enforce IPv4-only inside the container until upstream router IPv6 RA is stabilized.
+    sysctls:
+      - net.ipv6.conf.all.disable_ipv6=1
+      - net.ipv6.conf.default.disable_ipv6=1
     environment:
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
     deploy:
