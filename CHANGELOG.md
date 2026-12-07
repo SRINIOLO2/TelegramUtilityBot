@@ -12,7 +12,7 @@ All notable changes to **TelegramUtilityBot (`@metahaterbot`)** are documented i
 - **Interactive 1-on-1 Inline Carousel Pager**: Multi-slide Instagram carousels in 1-on-1 inline chats now include `[ ◀️ Prev ] [ 1 / N ] [ Next ▶️ ]` buttons (`page_<url_hash>_<idx>`) that flip slides instantaneously in-place via cached Telegram `file_id`s.
 - **Instant Telegram `file_id` Caching (`services/cache.py`)**: Added bounded LRU `MediaCache` storing uploaded Telegram `file_id`s and captions by URL hash so repeat requests deliver immediately with zero re-downloading or re-encoding.
 - **Modular URL & SSRF Validation (`services/url_patterns.py`)**: Extracted URL regexes and added `is_safe_social_url` hostname validation.
-- **Repository Governance**: Added `AGENTS.md`, `LICENSE` (MIT), and expanded `.gitignore` PII rules.
+- **Repository Governance**: Added [`AGENTS.md`](AGENTS.md), [`LICENSE`](LICENSE) (MIT), and expanded [`.gitignore`](.gitignore) PII rules.
 
 ### Fixed
 - **Container Log Flooding**: Set `httpx` and `httpcore` loggers to `logging.WARNING` in `main.py` to eliminate ~8,640 daily `getUpdates` polling log lines, and added automatic startup cleanup for orphaned files in `temp/`.

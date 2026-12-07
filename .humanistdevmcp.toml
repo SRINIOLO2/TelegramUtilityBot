@@ -1,0 +1,10 @@
+[project]
+name = "TelegramUtilityBot"
+archetype = "dockhand_service"
+repo_kind = "infra"
+doc_tier = 2
+visibility = "private"
+
+[land_acknowledgment]
+location_profile = "south-bay"
+tribes = ["Mutsun", "Tamien", "Chochenyo", "Ohlone"]

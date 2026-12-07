@@ -10,15 +10,15 @@ MetaHaterBot is a Python 3.11+ Telegram utility bot (`python-telegram-bot` v21+,
 ---
 
 ## 2. Module Responsibilities
-- `main.py`: Entry point, `HTTPXRequest` pool tuning, `temp/` startup cleanup, `httpx`/`httpcore` log noise suppression, and handler registration (`/start`, `/help`, `/dl`, `/download`, inline queries, callback queries).
-- `services/url_patterns.py`: Compiled regexes (`INSTAGRAM_PATTERN`, `TIKTOK_PATTERN`, `FACEBOOK_PATTERN`, `YOUTUBE_LINK_PATTERN`, `AUTO_LINK_PATTERN`, `SOCIAL_LINK_PATTERN`), platform label helper, and SSRF domain allowlist validation (`is_safe_social_url`).
-- `services/cache.py`: Bounded LRU `MediaCache` mapping `url_hash` to canonical URLs, uploaded Telegram `file_id` lists (`[("photo" | "video", file_id), ...]`), extracted post captions, and recent per-user links.
-- `services/downloader.py`: Media extraction and transcoding pipeline:
+- [`main.py`](main.py): Entry point, `HTTPXRequest` pool tuning, `temp/` startup cleanup, `httpx`/`httpcore` log noise suppression, and handler registration (`/start`, `/help`, `/dl`, `/download`, inline queries, callback queries).
+- [`services/url_patterns.py`](services/url_patterns.py): Compiled regexes (`INSTAGRAM_PATTERN`, `TIKTOK_PATTERN`, `FACEBOOK_PATTERN`, `YOUTUBE_LINK_PATTERN`, `AUTO_LINK_PATTERN`, `SOCIAL_LINK_PATTERN`), platform label helper, and SSRF domain allowlist validation (`is_safe_social_url`).
+- [`services/cache.py`](services/cache.py): Bounded LRU `MediaCache` mapping `url_hash` to canonical URLs, uploaded Telegram `file_id` lists (`[("photo" | "video", file_id), ...]`), extracted post captions, and recent per-user links.
+- [`services/downloader.py`](services/downloader.py): Media extraction and transcoding pipeline:
   - `resolve_share_url`: Follows redirect chains for `/share/reel/`, `/share/p/`, `/share/r/`, `/share/v/`, `fb.watch/`, and `vm.tiktok.com/`.
   - `_download_instagram_embed`: Requests `https://www.instagram.com/p/{shortcode}/embed/captioned/` **with `Sec-Fetch-Dest: iframe`, `Sec-Fetch-Mode: navigate`, `Sec-Fetch-Site: cross-site` headers**. Without those headers, Instagram returns a blank JS splash page. Parses `contextJSON` (`GraphSidecar`, `GraphVideo`, `GraphImage`) for highest-resolution `display_resources` and direct `video_url` streams, falls back to `EmbeddedMediaImage`, strips square crop directives (`_uncrop_instagram_url`), and extracts the post caption (`_extract_caption_from_embed_html`).
   - `download`: Runs `yt-dlp` for Reels, TikTok, Facebook, and YouTube videos (<50 MB), storing extracted post descriptions.
   - `optimize_video`: Transcodes videos for mobile streaming (`h264_nvenc` primary with automatic `libx264` `superfast` fallback).
-- `handlers/video.py`: Telegram message, inline query, and callback query orchestration:
+- [`handlers/video.py`](handlers/video.py): Telegram message, inline query, and callback query orchestration:
   - Passive auto-detection (45s ephemeral auto-deleting prompt) for Instagram, Facebook, and TikTok.
   - Manual-only detection (`/dl`, `@metahaterbot`, inline query) for YouTube.
   - Expandable blockquote captions (`<blockquote expandable>...</blockquote>` with `parse_mode="HTML"`, truncated safely under Telegram's 1,024-char media caption limit).
@@ -50,3 +50,4 @@ MetaHaterBot is a Python 3.11+ Telegram utility bot (`python-telegram-bot` v21+,
 - **Production Deployment**:
   - Hosted on TrueNAS Scale server (`sputnik`), managed via Dockhand (`environmentId: 1`, stack `metahaterbot`, `stackId: 26`).
   - Push code to `SRINIOLO2/TelegramUtilityBot` (`main`) and redeploy the `metahaterbot` stack in Dockhand.
+  - See [docs/TECH_INDEX.md](docs/TECH_INDEX.md) for observable contracts and [docs/ROADMAP.md](docs/ROADMAP.md) for planned stack hardening.

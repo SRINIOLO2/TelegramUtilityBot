@@ -27,6 +27,7 @@ ENV/
 .env
 .env.*
 !.env.example
+token.json
 config.json
 *secret*
 *credentials*

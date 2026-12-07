@@ -52,15 +52,15 @@ Invoke `@metahaterbot` via **Inline Mode** in any 1-on-1 private conversation:
 
 ## ⚙️ Technical Architecture
 
-- **`services/url_patterns.py`**: Centralized URL regex patterns, platform detection, and SSRF domain allowlist validation (`is_safe_social_url`).
-- **`services/cache.py`**: Bounded LRU `MediaCache` storing canonical URLs, uploaded Telegram `file_id`s (for zero-bandwidth instant repeat downloads and carousel paging), post captions, and recent per-user links.
-- **`services/downloader.py`**: `yt-dlp` + `gallery-dl` + Instagram iframe `/embed/captioned/` parser (`Sec-Fetch-Dest: iframe`), CDN uncropper, and `ffmpeg` optimizer (`h264_nvenc` primary with automatic `libx264` CPU fallback).
-- **`handlers/video.py`**: Message, inline query, and callback handlers with per-user locks (`1` active download/user) and global concurrency semaphore (`3` concurrent downloads).
-- **`AGENTS.md`**: Developer & AI agent instructions and architectural invariants.
+- **[`services/url_patterns.py`](services/url_patterns.py)**: Centralized URL regex patterns, platform detection, and SSRF domain allowlist validation (`is_safe_social_url`).
+- **[`services/cache.py`](services/cache.py)**: Bounded LRU `MediaCache` storing canonical URLs, uploaded Telegram `file_id`s (for zero-bandwidth instant repeat downloads and carousel paging), post captions, and recent per-user links.
+- **[`services/downloader.py`](services/downloader.py)**: `yt-dlp` + `gallery-dl` + Instagram iframe `/embed/captioned/` parser (`Sec-Fetch-Dest: iframe`), CDN uncropper, and `ffmpeg` optimizer (`h264_nvenc` primary with automatic `libx264` CPU fallback).
+- **[`handlers/video.py`](handlers/video.py)**: Message, inline query, and callback handlers with per-user locks (`1` active download/user) and global concurrency semaphore (`3` concurrent downloads).
+- **[`AGENTS.md`](AGENTS.md)**: Developer & AI agent instructions and architectural invariants ([docs/TECH_INDEX.md](docs/TECH_INDEX.md), [docs/ROADMAP.md](docs/ROADMAP.md)).
 
 ---
 
-## 🧪 Running Tests & CI
+## 🧪 Running Tests & Solo Recovery
 
 Run unit tests locally:
 
@@ -69,6 +69,10 @@ Run unit tests locally:
 ```
 
 GitHub Actions CI (`.github/workflows/ci.yml`) automatically runs bytecode compilation, the `unittest` suite on Python 3.11, and `compose.yaml` validation (including checking against hardcoded `dns:` overrides) on every push and pull request to `main`.
+
+### Token Rotation & DockHand Redeploy
+1. Rotate `TELEGRAM_BOT_TOKEN` in Telegram via `@BotFather` (`/revoke`).
+2. Update the encrypted `TELEGRAM_BOT_TOKEN` env var in [DockHand](http://192.168.86.22:30329) → **Stacks → metahaterbot** and click **Redeploy**.
 
 ---
 
@@ -93,6 +97,16 @@ Keep `metahaterbot` on IPv4-only until the host network meets all of these check
 
 ---
 
-## 📄 License
+## Honor, Land Acknowledgment, Authorship & Attribution
 
-Licensed under the [MIT License](LICENSE).
+> "Intellectual Property is a lie, but attribution is an honor"
+
+**Land Acknowledgment:** This project was created on the ancestral, traditional, and unceded homelands of the Mutsun, Tamien, Chochenyo, and Ohlone peoples. We honor their enduring stewardship, sovereignty, and living presence.
+
+**Authorship:** This software was designed by a transgender person.
+
+**AI Transparency:** Developed collaboratively by Sasha R with AI architectural, coding, and verification assistance, reviewed through deterministic unit tests.
+
+**Attribution:** Built with gratitude to the open-source communities documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+**Licensing:** Copyright (c) 2026 Sasha R — MIT License ([LICENSE](LICENSE)). Third-party component licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
