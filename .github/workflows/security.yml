@@ -1,0 +1,31 @@
+name: Security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "0 9 * * 1" # Weekly Monday 09:00 UTC
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gitleaks:
+    name: Gitleaks Secret Scan
+    uses: SRINIOLO2/github/.github/workflows/reusable-gitleaks.yml@main
+
+  trivy-config:
+    name: Trivy Config Scan
+    uses: SRINIOLO2/github/.github/workflows/reusable-trivy-config.yml@main
+    with:
+      scan-type: "config"
+      scan-ref: "."
+      severity: "HIGH,CRITICAL"
+      exit-code: "0"
+      format: "table"
