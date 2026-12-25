@@ -7,5 +7,7 @@
 
 ## Observable Invariants & Failure Modes
 - **Instagram `/embed/captioned/`:** Requires `Sec-Fetch-Dest: iframe`, `Sec-Fetch-Mode: navigate`, `Sec-Fetch-Site: cross-site` headers; stripping them breaks uncropped extraction.
+- **Startup Bot UI Registration:** `post_init` in `main.py` registers `set_my_commands`, `MenuButtonCommands`, `set_my_description`, and `set_my_short_description`.
+- **BotFather Prerequisites:** Group Privacy Mode **OFF** (for passive group link detection) and Inline Mode **ON** (for 1-on-1 `@metahaterbot` queries). Group Admin rights are not required.
 - **Concurrency:** 1 active download per user (`user_locks`) and max 3 globally (`global_semaphore`).
 - **Verification:** `./venv/bin/python -m unittest discover -s tests -v`

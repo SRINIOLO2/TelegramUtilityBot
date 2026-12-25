@@ -74,6 +74,12 @@ GitHub Actions CI (`.github/workflows/ci.yml`) automatically runs bytecode compi
 1. Rotate `TELEGRAM_BOT_TOKEN` in Telegram via `@BotFather` (`/revoke`).
 2. Update the encrypted `TELEGRAM_BOT_TOKEN` env var in [DockHand](http://192.168.86.22:30329) → **Stacks → metahaterbot** and click **Redeploy**.
 
+### BotFather Setup & Accessibility Checklist
+- **Group Privacy Mode:** Turn **OFF** in `@BotFather` (`/mybots` → *Bot Settings* → *Group Privacy*) so the bot sees regular links in group chats. If the bot was already in a group before changing this, remove and re-add it once.
+- **Inline Mode:** Turn **ON** in `@BotFather` (`/mybots` → *Bot Settings* → *Inline Mode*) with placeholder `Paste IG, TikTok, FB, or YT link...`.
+- **Command Menu & Descriptions:** Registered automatically on startup via `post_init` (`set_my_commands`, `MenuButtonCommands`, `set_my_description`, `set_my_short_description`).
+- **Access Control (`ALLOWED_USER_IDS`):** Optional. Leave empty/unset to let Telegram's own chat/group membership control access, or provide comma-separated numeric user IDs to restrict usage.
+
 ---
 
 ## 🌐 Networking, DNS & IPv6 Status (SputnikX)

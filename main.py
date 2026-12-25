@@ -3,8 +3,9 @@ import shutil
 import logging
 from typing import Optional, Set
 import httpx
-from telegram import Update
+from telegram import BotCommand, MenuButtonCommands, Update
 from telegram.ext import (
+    Application,
     ApplicationBuilder,
     CommandHandler,
     MessageHandler,
@@ -18,7 +19,12 @@ from dotenv import load_dotenv
 
 # Import handlers and services
 from services.downloader import DownloaderService
-from handlers.video import VideoHandler, send_with_retry
+from handlers.video import (
+    VideoHandler,
+    build_dm_reply_keyboard,
+    build_start_inline_keyboard,
+    send_with_retry,
+)
 
 # Setup logging and silence noisy httpx/httpcore polling logs
 logging.basicConfig(
@@ -68,6 +74,46 @@ def parse_allowed_user_ids(raw: Optional[str]) -> Optional[Set[int]]:
     return allowed or None
 
 
+BOT_DESCRIPTION = (
+    "Send any Instagram, Facebook, or TikTok link to download clean videos, "
+    "uncropped photos, and multi-slide carousels.\n\n"
+    "• In DMs & Groups: Paste a link and tap Download.\n"
+    "• YouTube: Reply /dl or send /dl <link>.\n"
+    "• 1-on-1 Chats: Type @metahaterbot <link> to embed media directly in any chat."
+)
+
+BOT_SHORT_DESCRIPTION = (
+    "Clean media downloader for Instagram, Facebook, TikTok & YouTube — "
+    "uncropped carousels & inline mode."
+)
+
+
+async def post_init(application: Application) -> None:
+    """
+    Registers Telegram command menu, Menu button, empty-DM description, and
+    profile short description on startup.
+    """
+    commands = [
+        BotCommand("dl", "Download IG, TikTok, FB, or YT link"),
+        BotCommand("help", "How to convert links & use inline mode"),
+        BotCommand("start", "Welcome & quick-action buttons"),
+    ]
+    for label, coro in (
+        ("set_my_commands", application.bot.set_my_commands(commands)),
+        ("set_chat_menu_button", application.bot.set_chat_menu_button(menu_button=MenuButtonCommands())),
+        ("set_my_description", application.bot.set_my_description(description=BOT_DESCRIPTION)),
+        (
+            "set_my_short_description",
+            application.bot.set_my_short_description(short_description=BOT_SHORT_DESCRIPTION),
+        ),
+    ):
+        try:
+            await coro
+        except Exception as e:
+            logger.warning(f"Could not register {label} on startup: {e}")
+    logger.info("Finished registering Telegram bot UI metadata (commands, menu button, descriptions).")
+
+
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """
     Command /start & /help: Welcomes the user and explains supported platforms & features.
@@ -79,26 +125,45 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if allowed_ids is not None and user_id not in allowed_ids:
         logger.debug(f"Ignored /start from unauthorized user {user_id}")
         return
+
+    bot_username = (getattr(context.bot, "username", None) or "metahaterbot").lstrip("@")
+    is_private = bool(getattr(update.message, "chat", None) and update.message.chat.type == "private")
+
+    welcome_text = (
+        "👋 *Welcome to MetaHaterBot v2.1!*\n\n"
+        "📹 *Supported Platforms & Media*:\n"
+        "• *Instagram* (Reels, Video Posts, Full-Scale Uncropped Images & Multi-Slide Carousels)\n"
+        "• *Facebook* (Reels, Watch Videos & Mobile Share Links)\n"
+        "• *TikTok* (Videos & Photo Posts)\n"
+        "• *YouTube* (Videos & Shorts — manual trigger)\n\n"
+        "⚡ *How to use*:\n"
+        "• *Bot DM*: Paste any Instagram, Facebook, or TikTok link and tap *📥 Download* (buttons stay visible here).\n"
+        "• *Groups*: Paste a link and tap *📥 Download* (prompt auto-hides after 45s if untouched).\n"
+        f"• *YouTube / Manual Download*: Reply `/dl` (or `@{bot_username}`) to any link, or send `/dl <link>`.\n"
+        f"• *1-on-1 Private Chats*: Type `@{bot_username} <link>` (or just `@{bot_username} ` to pick a recent link) and tap *📥 Load Media*. Multi-slide carousels include `[ ◀️ Prev | 1/N | Next ▶️ ]` buttons right inside your chat!\n"
+        "• *Expandable Captions*: Original post captions are attached in a clean expandable quote block.\n\n"
+        "Commands:\n"
+        "• `/start` or `/help` - Show this help message\n"
+        "• `/dl <link>` - Manually trigger download for any Instagram, Facebook, TikTok, or YouTube link"
+    )
+
     await send_with_retry(
         lambda: update.message.reply_text(
-            "👋 *Welcome to MetaHaterBot v2.1!*\n\n"
-            "📹 *Supported Platforms & Media*:\n"
-            "• *Instagram* (Reels, Video Posts, Full-Scale Uncropped Images & Multi-Slide Carousels)\n"
-            "• *Facebook* (Reels, Watch Videos & Mobile Share Links)\n"
-            "• *TikTok* (Videos & Photo Posts)\n"
-            "• *YouTube* (Videos & Shorts — manual trigger)\n\n"
-            "⚡ *How to use*:\n"
-            "• *Bot DM / Groups*: Send any Instagram, Facebook, or TikTok link and tap *📥 Download* (prompt auto-hides after 45s if untouched).\n"
-            "• *YouTube / Manual Download*: Reply `/dl` (or `@metahaterbot`) to any link, or send `/dl <link>`.\n"
-            "• *1-on-1 Private Chats*: Type `@metahaterbot <link>` (or just `@metahaterbot ` to pick a recent link) and tap *📥 Load Media*. Multi-slide carousels include `[ ◀️ Prev | 1/N | Next ▶️ ]` buttons right inside your chat!\n"
-            "• *Expandable Captions*: Original post captions are attached in a clean expandable quote block.\n\n"
-            "Commands:\n"
-            "• `/start` or `/help` - Show this help message\n"
-            "• `/dl <link>` - Manually trigger download for any Instagram, Facebook, TikTok, or YouTube link",
+            welcome_text,
             parse_mode="Markdown",
+            reply_markup=build_start_inline_keyboard(bot_username),
         ),
         op_name="start_cmd.reply_text",
     )
+
+    if is_private:
+        await send_with_retry(
+            lambda: update.message.reply_text(
+                "👇 Quick buttons added below for easy access.",
+                reply_markup=build_dm_reply_keyboard(),
+            ),
+            op_name="start_cmd.reply_keyboard",
+        )
 
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -150,6 +215,7 @@ def main():
         .token(bot_token)
         .request(api_request)
         .get_updates_request(polling_request)
+        .post_init(post_init)
         .build()
     )
     app.bot_data["allowed_user_ids"] = allowed_user_ids

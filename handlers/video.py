@@ -9,14 +9,16 @@ from telegram import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     InlineQueryResultArticle,
+    InlineQueryResultsButton,
     InputMediaPhoto,
     InputMediaVideo,
     InputTextMessageContent,
     LinkPreviewOptions,
     Message,
+    ReplyKeyboardMarkup,
     Update,
 )
-from telegram.error import NetworkError, TimedOut
+from telegram.error import Forbidden, NetworkError, TimedOut
 from telegram.ext import ContextTypes
 from services.cache import MediaCache
 from services.downloader import DownloaderService
@@ -32,6 +34,76 @@ logger = logging.getLogger(__name__)
 
 EPHEMERAL_TIMEOUT_SECONDS = 45
 DEFAULT_RETRY_DELAYS = (0.5, 1.5)
+
+BTN_PASTE_GUIDE = "📥 Paste a Link Guide"
+BTN_USE_INLINE = "📎 Use in Any Chat"
+BTN_HELP = "❓ Help & Commands"
+
+
+def build_dm_reply_keyboard() -> ReplyKeyboardMarkup:
+    """
+    Persistent bottom reply keyboard for 1-on-1 bot DMs so non-technical users
+    always have visible quick-action buttons.
+    """
+    return ReplyKeyboardMarkup(
+        [
+            [BTN_PASTE_GUIDE, BTN_USE_INLINE],
+            [BTN_HELP],
+        ],
+        resize_keyboard=True,
+        is_persistent=True,
+    )
+
+
+def build_start_inline_keyboard(bot_username: str = "metahaterbot") -> InlineKeyboardMarkup:
+    """
+    Inline quick-action buttons attached to /start, /help, and guide messages.
+    """
+    clean_username = bot_username.lstrip("@") or "metahaterbot"
+    return InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton("📎 Use in Any Chat (Inline)", switch_inline_query="")],
+            [
+                InlineKeyboardButton("➕ Add to Group", url=f"https://t.me/{clean_username}?startgroup=true"),
+                InlineKeyboardButton("📖 Quick Guide", callback_data="show_guide"),
+            ],
+        ]
+    )
+
+
+def build_inline_guide_text(bot_username: str = "metahaterbot") -> str:
+    clean_username = bot_username.lstrip("@") or "metahaterbot"
+    return (
+        f"📎 *Use @{clean_username} in Any Chat*\n\n"
+        f"1. Open any 1-on-1 chat or group.\n"
+        f"2. Type `@{clean_username} <paste link>` and wait a moment.\n"
+        f"3. Tap the popup card, then tap *📥 Load Media*.\n\n"
+        f"_Tip: Type `@{clean_username} ` (with a space) to pick from your recent links._"
+    )
+
+
+def build_quick_guide_text(bot_username: str = "metahaterbot") -> str:
+    clean_username = bot_username.lstrip("@") or "metahaterbot"
+    return (
+        "📖 *Quick Guide*\n\n"
+        "• *Instagram, Facebook & TikTok*: Paste a link in this DM or any group, then tap *📥 Download*.\n"
+        "• *YouTube (manual)*: Send `/dl <link>` or reply `/dl` to a message with a link.\n"
+        f"• *1-on-1 Chats (Inline)*: Type `@{clean_username} <link>` in any chat and tap *📥 Load Media*.\n"
+        "• *Carousels*: Inline multi-slide posts include `[ ◀️ Prev | 1/N | Next ▶️ ]` buttons right inside the chat.\n"
+        "• *Captions*: Original post captions appear inside an expandable quote block."
+    )
+
+
+def build_paste_guide_text() -> str:
+    return (
+        "📥 *Paste a Link to Convert*\n\n"
+        "Just send or forward any supported link right here:\n"
+        "• *Instagram*: Reels, Posts, Carousels, `/share/` links\n"
+        "• *Facebook*: Reels, Watch videos, `fb.watch/` links\n"
+        "• *TikTok*: Videos, Photo posts, `vm.tiktok.com/` links\n"
+        "• *YouTube*: Send `/dl <link>` or reply `/dl` to a YouTube link\n\n"
+        "_Download buttons stay visible here in your DM so you never lose them._"
+    )
 
 
 async def send_with_retry(
@@ -229,6 +301,7 @@ class VideoHandler:
                     )
 
         # Case 2: User opened @metahaterbot with empty/non-matching query -> show recent links
+        inline_button = None
         if not results:
             for idx, url in enumerate(self.cache.get_user_links(user_id)):
                 platform = self._get_platform_label(url)
@@ -252,8 +325,34 @@ class VideoHandler:
                     )
                 )
 
+        # Case 3: First-time user or non-matching text -> show guidance instead of blank list
+        if not results:
+            bot_username = (context.bot.username or "metahaterbot").lstrip("@")
+            inline_button = InlineQueryResultsButton(
+                text="Open bot to start / see help",
+                start_parameter="inline_help",
+            )
+            results.append(
+                InlineQueryResultArticle(
+                    id="inline_help_card",
+                    title="📥 Paste an IG, TikTok, FB, or YT link",
+                    description="After the link appears, tap it to embed clean media right here.",
+                    input_message_content=InputTextMessageContent(
+                        build_inline_guide_text(bot_username),
+                        parse_mode="Markdown",
+                        link_preview_options=LinkPreviewOptions(is_disabled=True),
+                    ),
+                    reply_markup=build_start_inline_keyboard(bot_username),
+                )
+            )
+
         await send_with_retry(
-            lambda: update.inline_query.answer(results, cache_time=0, is_personal=True),
+            lambda: update.inline_query.answer(
+                results,
+                cache_time=0,
+                is_personal=True,
+                button=inline_button,
+            ),
             op_name="inline_query.answer",
         )
 
@@ -274,6 +373,40 @@ class VideoHandler:
 
         text = (msg.text or msg.caption or "").strip()
         bot_username = (context.bot.username or "metahaterbot").lower()
+        is_private = bool(getattr(msg, "chat", None) and msg.chat.type == "private")
+
+        # Handle persistent DM reply-keyboard button presses
+        if is_private and text in (BTN_PASTE_GUIDE, BTN_USE_INLINE, BTN_HELP):
+            if text == BTN_PASTE_GUIDE:
+                await send_with_retry(
+                    lambda: msg.reply_text(
+                        build_paste_guide_text(),
+                        parse_mode="Markdown",
+                        reply_markup=build_start_inline_keyboard(bot_username),
+                    ),
+                    op_name="handle_message.paste_guide",
+                )
+            elif text == BTN_USE_INLINE:
+                await send_with_retry(
+                    lambda: msg.reply_text(
+                        build_inline_guide_text(bot_username),
+                        parse_mode="Markdown",
+                        reply_markup=InlineKeyboardMarkup(
+                            [[InlineKeyboardButton("📎 Pick a Chat Now", switch_inline_query="")]]
+                        ),
+                    ),
+                    op_name="handle_message.inline_guide",
+                )
+            else:
+                await send_with_retry(
+                    lambda: msg.reply_text(
+                        build_quick_guide_text(bot_username),
+                        parse_mode="Markdown",
+                        reply_markup=build_start_inline_keyboard(bot_username),
+                    ),
+                    op_name="handle_message.help_guide",
+                )
+            return
 
         is_manual_call = (
             text.lower().startswith(("/dl", "/download"))
@@ -291,7 +424,7 @@ class VideoHandler:
         else:
             # Automatic passive detection: Instagram, TikTok & Facebook (never auto-prompt on YouTube)
             url = self._extract_url_from_message(msg, AUTO_LINK_PATTERN)
-            if not url and msg.reply_to_message and msg.chat.type == "private":
+            if not url and msg.reply_to_message and is_private:
                 url = self._extract_url_from_message(msg.reply_to_message, AUTO_LINK_PATTERN)
                 target_msg = msg.reply_to_message
 
@@ -301,6 +434,14 @@ class VideoHandler:
                     lambda: msg.reply_text(
                         "⚠️ No supported link found. Reply `/dl` to a message containing an Instagram, TikTok, Facebook, or YouTube link, or send `/dl <link>`.",
                         parse_mode="Markdown",
+                        reply_markup=InlineKeyboardMarkup(
+                            [
+                                [
+                                    InlineKeyboardButton("📎 Use in Any Chat", switch_inline_query=""),
+                                    InlineKeyboardButton("📖 Quick Guide", callback_data="show_guide"),
+                                ]
+                            ]
+                        ),
                     ),
                     op_name="handle_message.no_link_reply",
                 )
@@ -323,10 +464,11 @@ class VideoHandler:
         ]
         reply_markup = InlineKeyboardMarkup(keyboard)
 
+        should_auto_delete = not is_manual_call and not is_private
         prompt_text = (
-            f"🎬 *{platform} link detected!* Tap below to download."
-            if is_manual_call
-            else f"🎬 *{platform} link detected!* _(Auto-hides in {EPHEMERAL_TIMEOUT_SECONDS}s)_"
+            f"🎬 *{platform} link detected!* _(Auto-hides in {EPHEMERAL_TIMEOUT_SECONDS}s)_"
+            if should_auto_delete
+            else f"🎬 *{platform} link detected!* Tap below to download."
         )
 
         reply_msg = await send_with_retry(
@@ -341,7 +483,7 @@ class VideoHandler:
         prompt_key = f"{reply_msg.chat_id}_{reply_msg.message_id}"
         self.cache.bind_message(reply_msg.message_id, url)
 
-        if not is_manual_call:
+        if should_auto_delete:
             asyncio.create_task(self._auto_delete_prompt(reply_msg, prompt_key, delay=EPHEMERAL_TIMEOUT_SECONDS))
 
     async def _handle_carousel_page(
@@ -503,6 +645,32 @@ class VideoHandler:
             await query.answer()
             return
 
+        if data == "show_guide":
+            bot_username = (getattr(context.bot, "username", None) or "metahaterbot").lstrip("@")
+            await query.answer()
+            guide_text = build_quick_guide_text(bot_username)
+            guide_kb = build_start_inline_keyboard(bot_username)
+            if query.message:
+                await send_with_retry(
+                    lambda: query.message.reply_text(
+                        guide_text,
+                        parse_mode="Markdown",
+                        reply_markup=guide_kb,
+                    ),
+                    op_name="show_guide.reply_text",
+                )
+            elif query.inline_message_id:
+                await send_with_retry(
+                    lambda: context.bot.edit_message_text(
+                        guide_text,
+                        inline_message_id=query.inline_message_id,
+                        parse_mode="Markdown",
+                        reply_markup=guide_kb,
+                    ),
+                    op_name="show_guide.edit_inline",
+                )
+            return
+
         if data.startswith("page_"):
             parts = data.split("_")
             if len(parts) == 3 and parts[2].isdigit():
@@ -565,15 +733,26 @@ class VideoHandler:
 
         await query.answer()
 
-        async def update_status(status_text: str) -> None:
+        async def update_status(
+            status_text: str,
+            *,
+            reply_markup: Optional[InlineKeyboardMarkup] = None,
+            parse_mode: Optional[str] = None,
+        ) -> None:
             try:
                 if query.inline_message_id:
                     await context.bot.edit_message_text(
                         status_text,
                         inline_message_id=query.inline_message_id,
+                        reply_markup=reply_markup,
+                        parse_mode=parse_mode,
                     )
                 elif query.message:
-                    await query.edit_message_text(status_text)
+                    await query.edit_message_text(
+                        status_text,
+                        reply_markup=reply_markup,
+                        parse_mode=parse_mode,
+                    )
             except Exception as e:
                 logger.debug(f"Status update skipped: {e}")
 
@@ -772,6 +951,26 @@ class VideoHandler:
                                 op_name="inline.edit_message_media",
                             )
 
+                except Forbidden as fb_err:
+                    logger.warning(f"DM staging forbidden for user {user_id}: {fb_err}")
+                    bot_username = (getattr(context.bot, "username", None) or "metahaterbot").lstrip("@")
+                    setup_kb = InlineKeyboardMarkup(
+                        [
+                            [
+                                InlineKeyboardButton(
+                                    f"🚀 Open @{bot_username}",
+                                    url=f"https://t.me/{bot_username}?start=inline_setup",
+                                ),
+                                InlineKeyboardButton("🔄 Retry", callback_data=f"dl_{url_hash}"),
+                            ]
+                        ]
+                    )
+                    await update_status(
+                        f"⚠️ *One-time setup needed*\n\n"
+                        f"Open @{bot_username} and tap *Start* so I can prepare your media, then tap *Retry* below.",
+                        reply_markup=setup_kb,
+                        parse_mode="Markdown",
+                    )
                 except Exception as e:
                     logger.exception(f"Failed to upload media to Telegram: {e}")
                     await update_status(f"❌ Failed to upload media: {str(e)}")
